@@ -189,9 +189,11 @@ function summary(groups) {
   });
 }
 // Coupon：按 state.cpn 判断哪些优惠计入趋势
-const CPN_TYPES = { coupon: ['Coupon', '满减促销'], all: ['Coupon', '满减促销', '资格折扣', '赠品', '礼品清单', '其他优惠'] };
-const isCpn = x => !!x.coupon_type && CPN_TYPES[state.cpn].includes(x.coupon_type);
-const cpnLabel = x => isCpn(x) ? x.coupon_type + (x.coupon_pct ? ' ' + x.coupon_pct + '%' : '') : '';
+const CPN_TYPES = { coupon: ['Coupon', '满减促销'], all: ['Coupon', '满减促销', '资格折扣', '买赠促销', '礼品清单', '其他优惠'] };
+const _cpnAlias = { '赠品': '买赠促销' };
+const cpnT = x => _cpnAlias[x.coupon_type] || x.coupon_type;
+const isCpn = x => !!x.coupon_type && CPN_TYPES[state.cpn].includes(cpnT(x));
+const cpnLabel = x => isCpn(x) ? cpnT(x) + (x.coupon_pct ? ' ' + x.coupon_pct + '%' : '') : '';
 const esc = t => String(t || '').replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
 const DOM = { US:'amazon.com', UK:'amazon.co.uk', DE:'amazon.de', FR:'amazon.fr', IT:'amazon.it', ES:'amazon.es' };
 const domain = s => 'https://www.' + DOM[s];
@@ -294,7 +296,7 @@ function renderCharts(groups, sum) {
   const cpnSeries = show.map(a => {
     const g = groups[a], own = g[0].role === 'own';
     return { name: `${g[0].brand} ${a}`, step: 'left', dashStyle: own ? 'Solid' : 'ShortDash', lineWidth: own ? 3 : 1.6,
-      data: g.map(x => ({ x: ts(x.date), y: isCpn(x) ? (x.coupon_pct || 0) : 0, t: isCpn(x) ? x.coupon_type : '无', c: isCpn(x) ? x.coupon : '' })) };
+      data: g.map(x => ({ x: ts(x.date), y: isCpn(x) ? (x.coupon_pct || 0) : 0, t: isCpn(x) ? cpnT(x) : '无', c: isCpn(x) ? x.coupon : '' })) };
   });
   chartC = Highcharts.chart('cCpn', { ...base('折扣 %', false, ''),
     yAxis: { title: { text: '折扣 %' }, min: 0, allowDecimals: false, labels: { format: '{value}%' } },
