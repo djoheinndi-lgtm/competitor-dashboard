@@ -111,7 +111,9 @@ const state = { cpn: 'coupon', site: 'US', brand: 'all', role: 'all', from: '', 
 
 function boot(data) {
   RAW = data.rows;
-  $('updated').textContent = '最近更新：' + data.updated;
+  const latestValid = RAW.map(r => r.date).sort().at(-1) || '—';
+  const health = data.collection;
+  $('updated').textContent = '最近发布：' + data.updated + ' ｜ 最新有效数据：' + latestValid + (health ? ' ｜ ' + health.date + ' 采集：' + health.success + '/' + health.total + (health.success < health.total ? '（失败数据未计入趋势）' : '') : '');
   const sites = ['US','UK','DE','FR','IT','ES'].filter(s => RAW.some(r => r.site === s));
   $('fSite').innerHTML = sites.map(s => `<option>${s}</option>`).join('');
   state.site = sites[0];
