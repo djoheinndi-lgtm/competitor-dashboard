@@ -82,6 +82,7 @@
     <div class="f"><label>&nbsp;</label><button class="btn" id="csv">⬇ 导出CSV</button></div>
   </div>
 
+  <div class="sub" id="scopeStatus" style="margin:0 2px 8px"></div>
   <div class="kpis" id="kpis"></div>
 
   <div class="grid2">
@@ -106,19 +107,23 @@
 // ================= 数据加载 =================
 // 页面同目录的 data.json 由 competitor_monitor.py 每天自动生成并推送
 let RAW = window.DASH_DATA || null;
+let COLLECTION = null;
 const $ = id => document.getElementById(id);
 const state = { cpn: 'coupon', site: 'US', brand: 'all', role: 'all', from: '', to: '', sel: new Set(), sortKey: 'sub_bsr', sortAsc: true };
 
 function boot(data) {
   RAW = data.rows;
   const latestValid = RAW.map(r => r.date).sort().at(-1) || '—';
-  const health = data.collection;
+  const health = COLLECTION = data.collection || null;
   $('updated').textContent = '最近发布：' + data.updated + ' ｜ 最新有效数据：' + latestValid + (health ? ' ｜ ' + health.date + ' 采集：' + health.success + '/' + health.total + (health.success < health.total ? '（失败数据未计入趋势）' : '') : '');
   const sites = ['US','UK','DE','FR','IT','ES'].filter(s => RAW.some(r => r.site === s));
   $('fSite').innerHTML = sites.map(s => `<option>${s}</option>`).join('');
   state.site = sites[0];
   const dates = [...new Set(RAW.map(r => r.date))].sort();
-  state.maxDate = dates[dates.length - 1]; state.minDate = dates[0];
+  // The attempted date may have no valid rows. Keep it selectable without creating data points.
+  const attemptDay = /^\d{4}-\d{2}-\d{2}$/.test(health?.date || '') ? health.date : '';
+  state.maxDate = [dates[dates.length - 1], attemptDay].filter(Boolean).sort().at(-1);
+  state.minDate = dates[0];
   $('fFrom').min = $('fTo').min = state.minDate; $('fFrom').max = $('fTo').max = state.maxDate;
   setQuick(30);
   bind(); refreshBrands(); render();
@@ -174,9 +179,10 @@ function summary(groups) {
     // 排名变化：与「上一次」有效采集对比（倒数第二条有排名的记录），不是与区间首日对比
     const prevWith = k => { for (let i = a.length - 2; i >= 0; i--) if (a[i][k]) return a[i][k]; return null; };
     const prevSub = prevWith('sub_bsr'), prevBig = prevWith('bsr'), prevPrice = prevWith('price');
-    const fp = a.find(x => x.price != null)?.price, lp = [...a].reverse().find(x => x.price != null)?.price;
+    // A valid observation with no visible price must not borrow an older price and present it as current.
+    const lp = Number.isFinite(last.price) && last.price > 0 ? last.price : null;
     const oosDays = a.filter(x => x.stock === '缺货').length;
-    return { asin, brand: last.brand, role: last.role, price: lp,
+    return { asin, brand: last.brand, role: last.role, lastDate: last.date, fresh: last.date === state.to, price: lp,
       dPrice: prevPrice && last.price ? Math.round((last.price - prevPrice) * 100) / 100 : null, price0: prevPrice, sub_bsr: last.sub_bsr,
       dBsr: prevSub && last.sub_bsr ? prevSub - last.sub_bsr : null, sub0: prevSub,
       bestBsr: Math.min(...a.map(x => x.sub_bsr || 1e9)), stock: last.stock, oosDays, sub_cat: last.sub_cat,
@@ -204,33 +210,47 @@ const CUR = { US:'$', UK:'£', DE:'€', FR:'€', IT:'€', ES:'€' };
 // ================= 渲染 =================
 function render() {
   const rows = filtered(), groups = byAsin(rows), sum = summary(groups);
-  renderKpis(sum); renderTable(sum); renderCharts(groups, sum);
+  renderScopeStatus(sum); renderKpis(sum); renderTable(sum); renderCharts(groups, sum);
   $('msg').textContent = rows.length ? '' : '当前筛选条件下无数据';
 }
 
+// Historical rows remain visible and charted, but only observations from the
+// selected cutoff date may contribute to a "current" metric.
+function renderScopeStatus(sum) {
+  const siteLatest = RAW.filter(r => r.site === state.site && r.date <= state.to).map(r => r.date).sort().at(-1) || '—';
+  const todayCoverage = COLLECTION?.date === state.to ? COLLECTION.sites?.[state.site] : null;
+  const count = sum.filter(s => s.fresh).length;
+  $('scopeStatus').textContent = '统计截止：' + state.to + ' ｜ 所选市场最近有效数据：' + siteLatest
+    + (todayCoverage ? ' ｜ 该站采集：' + todayCoverage.success + '/' + todayCoverage.total : '')
+    + ' ｜ 当前筛选截止日有效 ' + count + ' 条；' + (sum.length-count) + ' 条未更新（保留历史，不计入截止日指标）';
+}
+
 function renderKpis(sum) {
-  const comp = sum.filter(s => s.role === 'comp'), c = CUR[state.site];
+  const fresh = sum.filter(s => s.fresh), comp = fresh.filter(s => s.role === 'comp'), historyComp = sum.filter(s => s.role === 'comp'), c = CUR[state.site];
   const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
-  const cp = avg(comp.map(s => s.price).filter(Boolean));
-  const down = comp.filter(s => s.dPrice != null && s.dPrice < 0).length;
-  const oos = comp.filter(s => s.stock === '缺货').length;
-  const own = sum.filter(s => s.role === 'own').sort((a, b) => (a.sub_bsr || 1e9) - (b.sub_bsr || 1e9))[0];
+  const cp = avg(comp.map(s => s.price).filter(p => Number.isFinite(p) && p > 0));
+  const comparable = comp.filter(s => s.dPrice != null);
+  const down = comparable.filter(s => s.dPrice < 0).length;
+  const knownStock = comp.filter(s => s.stock === '缺货' || s.stock === '有货' || String(s.stock || '').startsWith('仅剩'));
+  const oos = knownStock.filter(s => s.stock === '缺货').length;
+  const own = fresh.filter(s => s.role === 'own').sort((a, b) => (a.sub_bsr || 1e9) - (b.sub_bsr || 1e9))[0];
   const k = [
-    ['监控 ASIN', sum.length],
-    ['竞品均价', cp ? c + cp.toFixed(2) : '-'],
-    ['较上次降价竞品', down, down ? 'up' : ''],
-    ['当前缺货竞品', oos, oos ? 'up' : ''],
-    ['区间内换主图竞品', comp.filter(s => s.imgChanges?.n).length, comp.some(s => s.imgChanges?.n) ? 'up' : ''],
-    ['当前有优惠竞品', comp.filter(s => s.cpnNow).length, comp.some(s => s.cpnNow) ? 'up' : ''],
-    ['我方最佳小类排名', own?.sub_bsr ? '#' + own.sub_bsr : '-'],
+    ['区间 ASIN', sum.length],
+    ['截止日有效 ASIN', fresh.length],
+    ['截止日竞品均价', cp != null ? c + cp.toFixed(2) : '—'],
+    ['截止日降价竞品（可比）', comparable.length ? down : '—', down ? 'up' : ''],
+    ['截止日缺货竞品', knownStock.length ? oos : '—', oos ? 'up' : ''],
+    ['区间内换主图竞品', historyComp.filter(s => s.imgChanges?.n).length, historyComp.some(s => s.imgChanges?.n) ? 'up' : ''],
+    ['截止日有优惠竞品', comp.length ? comp.filter(s => s.cpnNow).length : '—', comp.some(s => s.cpnNow) ? 'up' : ''],
+    ['截止日我方最佳小类排名', own?.sub_bsr ? '#' + own.sub_bsr : '—'],
   ];
   $('kpis').innerHTML = k.map(([l, v, cls]) => `<div class="kpi"><div class="l">${l}</div><div class="v ${cls || ''}">${v}</div></div>`).join('');
 }
 
 const COLS = [
-  ['img','主图'],['role','类型'],['brand','品牌'],['asin','ASIN'],['price','当前价'],['dPrice','价格变化(较上次)'],
+  ['img','主图'],['role','类型'],['brand','品牌'],['asin','ASIN'],['lastDate','数据日期'],['price','最近有效价'],['dPrice','价格变化(较上次)'],
   ['sub_bsr','小类排名'],['dBsr','小类变化(较上次)'],['bestBsr','小类最佳'],['sub_cat','小类名称'],
-  ['bsr','大类排名'],['dBig','大类变化(较上次)'],['big_cat','大类名称'],['cpnNow','当前优惠'],['cpnDays','优惠天数'],['stock','库存'],['oosDays','缺货天数']
+  ['bsr','大类排名'],['dBig','大类变化(较上次)'],['big_cat','大类名称'],['cpnNow','最近有效优惠'],['cpnDays','优惠天数'],['stock','最近库存状态'],['oosDays','缺货天数']
 ];
 function renderTable(sum) {
   const k = state.sortKey, dir = state.sortAsc ? 1 : -1;
@@ -246,7 +266,7 @@ function renderTable(sum) {
       `<span class="${s.dPrice < 0 ? 'down' : 'up'}" title="上次 ${c}${s.price0?.toFixed(2)}">${s.dPrice > 0 ? '+' : '-'}${c}${Math.abs(s.dPrice).toFixed(2)}</span>`;
     const db = !s.dBsr ? '-' : `<span class="${s.dBsr > 0 ? 'down' : 'up'}">${s.dBsr > 0 ? '↑' : '↓'}${Math.abs(s.dBsr)}</span>`;
     const dbig = !s.dBig ? '-' : `<span class="${s.dBig > 0 ? 'down' : 'up'}">${s.dBig > 0 ? '↑' : '↓'}${Math.abs(s.dBig).toLocaleString()}</span>`;
-    const st = s.stock === '缺货' ? '<span class="tag oos">缺货</span>' : String(s.stock || '').startsWith('仅剩') ? `<span class="tag low">${s.stock}</span>` : '有货';
+    const st = s.stock === '缺货' ? '<span class="tag oos">缺货</span>' : String(s.stock || '').startsWith('仅剩') ? `<span class="tag low">${esc(s.stock)}</span>` : s.stock === '有货' ? '有货' : '未知';
     const ic = s.imgChanges || {};
     const recent = ic.last && ic.last >= state.to.slice(0, 10) ? 'new' : '';
     const img = s.img ? `<div class="thumb ${ic.n ? 'chg ' + recent : ''}" title="${ic.n ? '区间内主图更换 ' + ic.n + ' 次，最近 ' + ic.last : '主图'}">
@@ -258,6 +278,7 @@ function renderTable(sum) {
       <td>${img}</td>
       <td><span class="tag ${s.role}">${s.role === 'own' ? '我方' : '竞品'}</span></td><td>${s.brand}</td>
       <td><a href="${s.url}" target="_blank" onclick="event.stopPropagation()">${s.asin}</a></td>
+      <td>${esc(s.lastDate)}${s.fresh ? '' : ' <span class="tag low" title="截止日无有效采集；以下仅为该日之前的最近有效记录">未更新</span>'}</td>
       <td class="n">${s.price != null ? c + s.price.toFixed(2) : '-'}</td><td class="n">${dp}</td>
       <td class="n">${s.sub_bsr ? '#' + s.sub_bsr : '-'}</td><td class="n">${db}</td><td class="n">${s.bestBsr < 1e9 ? '#' + s.bestBsr : '-'}</td>
       <td>${s.sub_cat || ''}</td>
